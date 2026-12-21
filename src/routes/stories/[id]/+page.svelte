@@ -1,13 +1,19 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { goto, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 
 	import StoryPlayer from '$lib/components/StoryPlayer.svelte';
 	import AmbientToggle from '$lib/components/AmbientToggle.svelte';
 	import AmbientAnimations from '$lib/components/AmbientAnimations.svelte';
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
+	import QueueButton from '$lib/components/QueueButton.svelte';
+	import UpNext from '$lib/components/UpNext.svelte';
 	import { ambient } from '$lib/state/ambient.svelte';
 	import { progressStore } from '$lib/stores/progress.svelte';
+	import { player } from '$lib/audio/player.svelte';
+	import { toPlayable, type PlayableStory } from '$lib/audio/types';
 
 	interface Story {
 		id: string;
@@ -17,9 +23,7 @@
 		cover_url: string;
 	}
 
-	// Single row now — the whole story is one file. Kept as an array in the
-	// data shape for now since that's what your API already returns; only
-	// ever has one element post-pivot.
+	// Single row — the whole story is one file.
 	interface Track {
 		id: number;
 		story_id: string;
@@ -29,11 +33,7 @@
 		duration_seconds: number;
 	}
 
-	// NEW — timestamp offsets within the single audio file. Needs a
-	// `chapters` array added to your +page.ts load function and the
-	// /stories/:id Worker route (query story_chapters by story_id, ordered
-	// by chapter_order) — I don't have either of those files, so this page
-	// assumes `data.chapters` exists but you'll need to wire the fetch.
+	// Timestamp offsets within the single audio file.
 	interface Chapter {
 		id: number;
 		story_id: string;
@@ -48,88 +48,40 @@
 	let chapters: Chapter[] = $derived(data.chapters ?? []);
 	let tags: string[] = $derived(data.tags);
 
-	let playerCurrentTime = $state(0);
-	let seekToTime = $state<number | null>(null);
-	let playerRef: { seekTo: (seconds: number) => void } | undefined;
+	// What the global player needs to play this story.
+	let playable: PlayableStory | null = $derived(toPlayable(data));
 
-	function handleTimeUpdate(time: number) {
-		playerCurrentTime = time;
-	}
+	// Playback (and progress saving) lives in $lib/audio/player — this page
+	// only shows it. "Current" = the player is on this story right now.
+	const isCurrent = $derived(player.current?.id === story?.id);
+	const isPlaying = $derived(isCurrent && player.isPlaying);
 
-	// ── Progress tracking ──────────────────────────────────────────────
-	// Position is just the player's current time now — no more summing
-	// "completed tracks" durations, since there's only ever one track.
-	let saveInterval: ReturnType<typeof setInterval> | null = null;
+	// Saved position, used until this story becomes the current one.
+	const resumeAt = $derived.by(() => {
+		if (!progressStore.initialized || !story) return null;
+		const saved = progressStore.get(story.id);
+		return saved && saved.positionSeconds >= 5 ? saved.positionSeconds : null;
+	});
 
-	function totalDurationSeconds(): number {
-		return tracks[0]?.duration_seconds ?? 0;
-	}
-
-	function saveProgress() {
-		if (!story) return;
-		progressStore.save({
-			storyId: story.id,
-			title: story.title,
-			coverUrl: story.cover_url,
-			positionSeconds: playerCurrentTime,
-			durationSeconds: totalDurationSeconds(),
-			lastListened: Date.now()
-		});
-	}
-
-	function startSaving() {
-		if (saveInterval) return;
-		saveInterval = setInterval(saveProgress, 5000);
-	}
-
-	function stopSaving() {
-		if (saveInterval) {
-			clearInterval(saveInterval);
-			saveInterval = null;
-		}
-	}
-
-	function handlePlayStateChange(playing: boolean) {
-		isPlaying = playing;
-		if (playing) {
-			startSaving();
-		} else {
-			stopSaving();
-			saveProgress();
-		}
-	}
-
-	// Player state
-	let isPlaying = $state(false);
+	const shownTime = $derived(isCurrent ? player.currentTime : (resumeAt ?? 0));
 
 	let totalStoryMinutes = $derived(
-		tracks[0]?.duration_seconds
-			? Math.ceil(tracks[0].duration_seconds / 60)
-			: story.duration_min
+		tracks[0]?.duration_seconds ? Math.ceil(tracks[0].duration_seconds / 60) : story.duration_min
 	);
 
-	let audioUrl = $derived(tracks[0]?.audio_url ?? '');
-
-	// Which chapter is "active" is now a lookup against playback time,
-	// not a variable that has to stay in sync with which file is loaded.
+	// Which chapter is "active" is a lookup against playback time.
 	let activeChapterIndex = $derived.by(() => {
 		if (!chapters.length) return -1;
 		let idx = 0;
 		for (let i = 0; i < chapters.length; i++) {
-			if (playerCurrentTime >= chapters[i].start_seconds) idx = i;
+			if (shownTime >= chapters[i].start_seconds) idx = i;
 		}
 		return idx;
 	});
 
 	$effect(() => {
-		if (!story) goto('/');
+		if (!story) goto(resolve('/'));
 	});
-
-	function handleStoryFinished() {
-		isPlaying = false;
-		progressStore.clear(story.id);
-		addNotification('Story completed', 'success');
-	}
 
 	type Notification = {
 		id: number;
@@ -140,17 +92,21 @@
 	let notifications: Notification[] = $state([]);
 	let notificationId = 0;
 
-	// Chapter click = instant seek within the already-loaded file, not a
-	// reload. No gap, no "which track is this" bookkeeping.
+	// Chapter tap = seek within the loaded file; if another story is playing
+	// (or nothing is), this story takes over starting at that chapter.
 	function selectChapter(idx: number) {
 		const chapter = chapters[idx];
-		if (!chapter || !playerRef) return;
-		playerRef.seekTo(chapter.start_seconds);
-		if (!isPlaying) isPlaying = true;
+		if (!chapter || !playable) return;
+		if (isCurrent) {
+			player.seekTo(chapter.start_seconds);
+			if (!player.isPlaying) player.play();
+		} else {
+			player.load(playable, { autoplay: true, seekTo: chapter.start_seconds });
+		}
 		addNotification(`Playing: ${chapter.title}`, 'info');
 	}
 
-	function addNotification(message: string, type: 'success' | 'info' | 'warning' | 'error') {
+	function addNotification(message: string, type: Notification['type']) {
 		const id = ++notificationId;
 		notifications.push({ id, message, type });
 	}
@@ -159,20 +115,51 @@
 		notifications = notifications.filter((n) => n.id !== id);
 	}
 
+	// "Resume" and "Start Listening" link here with ?autoplay=1 — the tap
+	// already said "play", so start straight away from the saved position.
+	// Story cards link without it: those are for browsing.
+	async function autoplayFromLink() {
+		if (page.url.searchParams.get('autoplay') !== '1' || !playable) return;
+		// Drop the flag so a refresh or Back doesn't start playback again.
+		try {
+			replaceState(resolve('/stories/[id]', { id: playable.id }), page.state);
+		} catch {
+			// Router not ready yet (link opened cold) — harmless, just keep going.
+		}
+		if (!progressStore.initialized) await progressStore.load();
+		player.load(playable, { autoplay: true, seekTo: player.resumePositionFor(playable.id) });
+	}
+
 	onMount(() => {
-		(async () => {
-			if (!progressStore.initialized) await progressStore.load();
+		if (!progressStore.initialized) progressStore.load();
+		autoplayFromLink();
 
-			const saved = progressStore.get(story.id);
-			if (!saved || saved.positionSeconds < 5) return;
+		// When Up Next moves on from this story, follow it to the next story's
+		// page — straight away if the app is on screen, otherwise when it's
+		// opened again (no point loading a page behind a locked screen).
+		let followTo: string | null = null;
+		const follow = () => {
+			if (followTo && document.visibilityState === 'visible') {
+				const to = followTo;
+				followTo = null;
+				goto(resolve('/stories/[id]', { id: to }), { replaceState: true });
+			}
+		};
+		document.addEventListener('visibilitychange', follow);
 
-			// Single file now — resume is just the saved position directly,
-			// no more "which track does this offset fall into" loop.
-			seekToTime = saved.positionSeconds;
-		})();
+		const offFinished = player.on('finished', (id) => {
+			if (id === story?.id) addNotification('Story completed', 'success');
+		});
+		const offAdvanced = player.on('advanced', (fromId, toId) => {
+			if (fromId !== story?.id) return;
+			followTo = toId;
+			follow();
+		});
 
 		return () => {
-			stopSaving();
+			document.removeEventListener('visibilitychange', follow);
+			offFinished();
+			offAdvanced();
 		};
 	});
 </script>
@@ -183,7 +170,7 @@
 	>
 		<header class="flex items-center px-6 py-4 sm:px-10">
 			<button
-				onclick={() => goto('/')}
+				onclick={() => goto(resolve('/'))}
 				class="inline-flex items-center gap-2 text-slate-300 transition hover:text-white"
 			>
 				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -253,19 +240,12 @@
 
 				<div class="mb-6 flex items-center gap-2">
 					<AmbientToggle />
+					<QueueButton storyId={story.id} story={playable ?? undefined} title={story.title} />
 				</div>
 
-				<StoryPlayer
-					bind:this={playerRef}
-					{audioUrl}
-					bind:isPlaying
-					onPlayStateChange={handlePlayStateChange}
-					onFinished={handleStoryFinished}
-					onTimeUpdate={handleTimeUpdate}
-					{seekToTime}
-					trackTitle={story.title}
-					artworkUrl={story.cover_url}
-				/>
+				{#if playable}
+					<StoryPlayer story={playable} {resumeAt} />
+				{/if}
 
 				{#if chapters.length > 1}
 					<div
@@ -295,6 +275,8 @@
 						</ol>
 					</div>
 				{/if}
+
+				<UpNext />
 			</div>
 		</main>
 
@@ -314,7 +296,7 @@
 			<h1 class="mb-2 text-2xl font-semibold">Story not found</h1>
 			<p class="mb-4 text-slate-300">The story you're looking for doesn't exist.</p>
 			<button
-				onclick={() => goto('/')}
+				onclick={() => goto(resolve('/'))}
 				class="inline-flex items-center gap-2 rounded-xl bg-amber-300 px-4 py-2 font-medium text-slate-900"
 			>
 				Go Home

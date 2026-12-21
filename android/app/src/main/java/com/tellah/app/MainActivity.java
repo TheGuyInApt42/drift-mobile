@@ -1,4 +1,4 @@
-package com.selah.audio;
+package com.tellah.app;
 
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;

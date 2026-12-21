@@ -6,7 +6,9 @@
 	Worker would be overkill.
 -->
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import type { PageData } from './$types';
+	import QueueButton from '$lib/components/QueueButton.svelte';
 
 	type Story = {
 		id: string;
@@ -102,9 +104,11 @@
 		{:else}
 			<div class="xs:grid-cols-2 grid gap-4 pb-8 sm:gap-6 lg:grid-cols-4">
 				{#each filtered as story (story.id)}
+					<!-- Queue button is a sibling of the link, not inside it (a button in <a> is invalid and the tap would open the story). -->
+					<div class="relative">
 					<a
-						href={'/stories/' + story.id}
-						class="group relative overflow-hidden rounded-2xl bg-slate-900/40 ring-1 ring-white/10 transition hover:ring-white/20"
+						href={resolve('/stories/[id]', { id: story.id })}
+						class="group relative block overflow-hidden rounded-2xl bg-slate-900/40 ring-1 ring-white/10 transition hover:ring-white/20"
 					>
 						<img
 							src={story.cover_url}
@@ -134,6 +138,10 @@
 							</div>
 						</div>
 					</a>
+					<div class="absolute top-3 right-3 z-10">
+						<QueueButton storyId={story.id} title={story.title} compact />
+					</div>
+					</div>
 				{/each}
 			</div>
 		{/if}

@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@capgo/capacitor-native-audio@8.4.28':
-    hash: af58bcdf9e4280821729ea09baa1673a18d722de9993490609daba82d31d2414
+    hash: 57fdda9cd7682cf0afe24d787f5e86ed63aacf00c528bfa42956b58582b677cb
     path: patches/@capgo__capacitor-native-audio@8.4.28.patch
 
 importers:
@@ -30,13 +30,16 @@ importers:
         version: 8.0.1(@capacitor/core@8.4.0)
       '@capgo/capacitor-native-audio':
         specifier: ^8.4.28
-        version: 8.4.28(patch_hash=af58bcdf9e4280821729ea09baa1673a18d722de9993490609daba82d31d2414)(@capacitor/core@8.4.0)
+        version: 8.4.28(patch_hash=57fdda9cd7682cf0afe24d787f5e86ed63aacf00c528bfa42956b58582b677cb)(@capacitor/core@8.4.0)
       '@neondatabase/serverless':
         specifier: ^1.1.0
         version: 1.1.0
       better-auth:
         specifier: ^1.6.14
         version: 1.6.14(@cloudflare/workers-types@4.20260603.1)(@sveltejs/kit@2.62.0(@sveltejs/vite-plugin-svelte@6.2.4(svelte@5.56.1(@typescript-eslint/types@8.60.1))(vite@7.3.5(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)))(svelte@5.56.1(@typescript-eslint/types@8.60.1))(typescript@5.9.3)(vite@7.3.5(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)))(drizzle-kit@0.31.10)(drizzle-orm@0.44.7(@cloudflare/workers-types@4.20260603.1)(@neondatabase/serverless@1.1.0)(@types/pg@8.15.5)(kysely@0.29.2))(svelte@5.56.1(@typescript-eslint/types@8.60.1))
+      button-sounds:
+        specifier: ^1.0.2
+        version: 1.0.2
       howler:
         specifier: ^2.2.4
         version: 2.2.4
@@ -2030,6 +2033,19 @@ packages:
 
   buffer@5.7.1:
     resolution: {integrity: sha512-EHcyIPBQ4BSGlvjB16k5KgAJ27CIsHY/2JBmCRReo48y9rQ3MaUzWX3KVlBa4U7MyX02HdVj0K7C3WaB3ju7FQ==}
+
+  button-sounds@1.0.2:
+    resolution: {integrity: sha512-q3rDnZDvlUZbgDO7iPTwf10YFo9jp+tyiGFqqOsIx25POdb8mFfoD670b/YG1/4san1pivjArFy6S0gFjPZcrA==}
+    engines: {node: '>=18'}
+    hasBin: true
+    peerDependencies:
+      react: '>=18'
+      react-dom: '>=18'
+    peerDependenciesMeta:
+      react:
+        optional: true
+      react-dom:
+        optional: true
 
   callsites@3.1.0:
     resolution: {integrity: sha512-P8BjAsXvZS+VIDUI11hHCQEv74YT67YUi5JJFNWIqL235sBmjX4+qx9Muvls5ivyNENctx46xQLQ3aTuE7ssaQ==}
@@ -4309,7 +4325,7 @@ snapshots:
     dependencies:
       '@capacitor/core': 8.4.0
 
-  '@capgo/capacitor-native-audio@8.4.28(patch_hash=af58bcdf9e4280821729ea09baa1673a18d722de9993490609daba82d31d2414)(@capacitor/core@8.4.0)':
+  '@capgo/capacitor-native-audio@8.4.28(patch_hash=57fdda9cd7682cf0afe24d787f5e86ed63aacf00c528bfa42956b58582b677cb)(@capacitor/core@8.4.0)':
     dependencies:
       '@capacitor/core': 8.4.0
 
@@ -5629,6 +5645,10 @@ snapshots:
     dependencies:
       base64-js: 1.5.1
       ieee754: 1.2.1
+
+  button-sounds@1.0.2:
+    dependencies:
+      howler: 2.2.4
 
   callsites@3.1.0: {}
 

@@ -1,7 +1,8 @@
 diff --git a/android/src/main/java/ee/forgr/audio/NativeAudio.java b/android/src/main/java/ee/forgr/audio/NativeAudio.java
+index 8f0986f..7260fbd 100644
 --- a/android/src/main/java/ee/forgr/audio/NativeAudio.java
 +++ b/android/src/main/java/ee/forgr/audio/NativeAudio.java
-@@ -175,6 +175,37 @@
+@@ -175,6 +175,37 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
          }
      }
  
@@ -39,7 +40,61 @@ diff --git a/android/src/main/java/ee/forgr/audio/NativeAudio.java b/android/src
      @Override
      protected void handleOnPause() {
          super.handleOnPause();
-@@ -1467,6 +1498,15 @@
+@@ -482,7 +513,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+                                 updateTrackedPlaybackState(assetId, PlaybackStateCompat.STATE_PLAYING);
+ 
+                                 // Update notification if enabled
+-                                if (showNotification) {
++                                if (ownsNotification(assetId)) {
+                                     currentlyPlayingAssetId = assetId;
+                                     updateNotification(assetId);
+                                 }
+@@ -629,7 +660,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+ 
+             updateTrackedPlaybackState(audioId, PlaybackStateCompat.STATE_PLAYING);
+ 
+-            if (showNotification) {
++            if (ownsNotification(audioId)) {
+                 currentlyPlayingAssetId = audioId;
+                 updateNotification(audioId);
+             }
+@@ -744,7 +775,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+                     updateTrackedPlaybackState(audioId, PlaybackStateCompat.STATE_PAUSED);
+ 
+                     // Update notification when paused
+-                    if (showNotification) {
++                    if (ownsNotification(audioId)) {
+                         updatePlaybackState(PlaybackStateCompat.STATE_PAUSED);
+                         updateNotification(audioId);
+                     }
+@@ -792,7 +823,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+                     updateTrackedPlaybackState(audioId, PlaybackStateCompat.STATE_PLAYING);
+ 
+                     // Update notification when resumed
+-                    if (showNotification) {
++                    if (ownsNotification(audioId)) {
+                         currentlyPlayingAssetId = audioId;
+                         updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
+                         updateNotification(audioId);
+@@ -835,7 +866,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+                         updateTrackedPlaybackState(audioId, PlaybackStateCompat.STATE_STOPPED);
+ 
+                         // Clear notification when stopped
+-                        if (showNotification) {
++                        if (ownsNotification(audioId)) {
+                             clearNotification();
+                             currentlyPlayingAssetId = null;
+                         }
+@@ -1287,7 +1318,7 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+                     updateTrackedPlaybackState(audioId, PlaybackStateCompat.STATE_PLAYING);
+ 
+                     // Update notification if enabled
+-                    if (showNotification) {
++                    if (ownsNotification(audioId)) {
+                         currentlyPlayingAssetId = audioId;
+                         updateNotification(audioId);
+                     }
+@@ -1467,6 +1498,15 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
              ret.put("duration", duration);
              savedCall.resolve(ret);
          }
@@ -55,7 +110,70 @@ diff --git a/android/src/main/java/ee/forgr/audio/NativeAudio.java b/android/src
      }
  
      private JSObject getAudioAssetData(String audioId) {
-@@ -1916,6 +1956,24 @@
+@@ -1894,6 +1934,62 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
+         }
+     }
+ 
++    /**
++     * Patched: only assets preloaded with notificationMetadata drive the media
++     * notification / lock-screen controls. Background layers (ambient rain) play
++     * alongside the story without stealing its notification, and stopping them
++     * doesn't clear it.
++     */
++    private boolean ownsNotification(String assetId) {
++        return showNotification && isStringValid(assetId) && notificationMetadataMap.containsKey(assetId);
++    }
++
++    /**
++     * Patched (Up Next): queue the story to play after the current one, natively.
++     * Options: assetId, id (story id), url (null/absent clears), title, artist,
++     * artworkUrl, startSeconds (resume point). Emits `trackAdvanced` when it starts.
++     */
++    @PluginMethod
++    public void setNextTrack(PluginCall call) {
++        String assetId = call.getString(ASSET_ID);
++        AudioAsset asset = assetId != null ? audioAssetList.get(assetId) : null;
++        if (!(asset instanceof RemoteAudioAsset)) {
++            call.reject(ERROR_ASSET_NOT_LOADED + " - " + assetId);
++            return;
++        }
++        String url = call.getString("url");
++        Map<String, String> metadata = new HashMap<>();
++        for (String key : new String[] { "title", "artist", "album", "artworkUrl" }) {
++            String value = call.getString(key);
++            if (value != null) metadata.put(key, value);
++        }
++        Double start = call.getDouble("startSeconds");
++        if (start != null && start > 0) metadata.put("startSeconds", String.valueOf(start));
++        ((RemoteAudioAsset) asset).setNext(call.getString("id"), isStringValid(url) ? Uri.parse(url) : null, metadata);
++        call.resolve();
++    }
++
++    /** Patched (Up Next): called by RemoteAudioAsset when ExoPlayer moved to the queued story. */
++    public void onTrackAdvanced(String assetId, String nextId, Map<String, String> metadata) {
++        if (metadata != null) {
++            Map<String, String> display = new HashMap<>(metadata);
++            display.remove("startSeconds");
++            notificationMetadataMap.put(assetId, display);
++        }
++        if (ownsNotification(assetId)) {
++            currentlyPlayingAssetId = assetId;
++            try {
++                updateNotification(assetId);
++            } catch (Exception e) {
++                Log.e(TAG, "Error updating notification after track advance", e);
++            }
++        }
++        JSObject data = new JSObject();
++        data.put("assetId", assetId);
++        data.put("id", nextId);
++        notifyListeners("trackAdvanced", data, true);
++    }
++
+     private void notifyPlaybackState(String audioId, String reason) {
+         if (!isStringValid(audioId)) {
+             return;
+@@ -1916,6 +2012,24 @@ public class NativeAudio extends Plugin implements AudioManager.OnAudioFocusChan
          notifyListeners("playbackState", ret);
      }
  
@@ -81,9 +199,10 @@ diff --git a/android/src/main/java/ee/forgr/audio/NativeAudio.java b/android/src
          if (!isStringValid(audioId)) {
              return;
 diff --git a/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java b/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java
+index 18d7d97..1dc2596 100644
 --- a/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java
 +++ b/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java
-@@ -5,6 +5,8 @@
+@@ -5,6 +5,8 @@ import android.net.Uri;
  import android.os.Handler;
  import android.os.Looper;
  import android.util.Log;
@@ -92,7 +211,28 @@ diff --git a/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java b/androi
  import androidx.media3.common.MediaItem;
  import androidx.media3.common.Player;
  import androidx.media3.common.util.UnstableApi;
-@@ -62,7 +64,54 @@
+@@ -18,6 +20,7 @@ import androidx.media3.exoplayer.source.MediaSource;
+ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+ import java.io.File;
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.Map;
+ import java.util.concurrent.TimeUnit;
+ 
+@@ -39,6 +42,12 @@ public class RemoteAudioAsset extends AudioAsset {
+     private Handler currentTimeHandler;
+     private Runnable currentTimeRunnable;
+     private final Map<String, String> headers;
++    // Patched (Up Next): the data source is kept so the NEXT story can be appended
++    // to this ExoPlayer's playlist. ExoPlayer then moves on by itself when the
++    // current story ends, which works with the screen locked (the WebView's JS
++    // doesn't reliably run then, so the app can't do the handoff itself).
++    private CacheDataSource.Factory dataSourceFactory;
++    private final Map<String, Map<String, String>> queuedMetadata = new HashMap<>();
+ 
+     public RemoteAudioAsset(NativeAudio owner, String assetId, Uri uri, int audioChannelNum, float volume, Map<String, String> headers)
+         throws Exception {
+@@ -62,7 +71,54 @@ public class RemoteAudioAsset extends AudioAsset {
                      public void run() {
                          try {
                              for (int i = 0; i < channels; i++) {
@@ -148,7 +288,91 @@ diff --git a/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java b/androi
                                  player.setPlaybackSpeed(1.0f);
                                  players.add(player);
                                  initializePlayer(player);
-@@ -433,7 +482,9 @@
+@@ -108,6 +164,8 @@ public class RemoteAudioAsset extends AudioAsset {
+             .setUpstreamDataSourceFactory(httpDataSourceFactory)
+             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+ 
++        dataSourceFactory = cacheDataSourceFactory;
++
+         // Create media source
+         MediaSource mediaSource = new ProgressiveMediaSource.Factory(cacheDataSourceFactory).createMediaSource(MediaItem.fromUri(uri));
+ 
+@@ -140,6 +198,13 @@ public class RemoteAudioAsset extends AudioAsset {
+                     logger.debug("isPlaying changed to: " + isPlaying + ", state: " + getStateString(player.getPlaybackState()));
+                 }
+ 
++                // Patched (Up Next): ExoPlayer has started the queued next story.
++                @Override
++                public void onMediaItemTransition(MediaItem mediaItem, int reason) {
++                    if (mediaItem == null || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return;
++                    handleAdvanced(player, mediaItem.mediaId);
++                }
++
+                 @Override
+                 public void onIsLoadingChanged(boolean isLoading) {
+                     logger.debug("isLoading changed to: " + isLoading + ", state: " + getStateString(player.getPlaybackState()));
+@@ -150,6 +215,60 @@ public class RemoteAudioAsset extends AudioAsset {
+         logger.debug("Player initialization complete");
+     }
+ 
++    /**
++     * Patched (Up Next): queue (or with nextUri == null, clear) the story that plays
++     * after the current one. Replaces any previously queued story.
++     */
++    public void setNext(final String mediaId, final Uri nextUri, final Map<String, String> metadata) {
++        owner.getActivity().runOnUiThread(() -> {
++            if (players.isEmpty() || dataSourceFactory == null) return;
++            ExoPlayer player = players.get(0);
++            int current = player.getCurrentMediaItemIndex();
++            int count = player.getMediaItemCount();
++            if (count > current + 1) player.removeMediaItems(current + 1, count);
++            queuedMetadata.clear();
++            if (nextUri == null || mediaId == null || mediaId.isEmpty()) return;
++            queuedMetadata.put(mediaId, metadata);
++            MediaItem item = new MediaItem.Builder().setUri(nextUri).setMediaId(mediaId).build();
++            player.addMediaSource(new ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item));
++            logger.debug("Up Next queued: " + mediaId);
++        });
++    }
++
++    private void handleAdvanced(final ExoPlayer player, final String mediaId) {
++        Map<String, String> metadata = queuedMetadata.remove(mediaId);
++        // Drop the finished story so the playlist is always [current, next?].
++        int index = player.getCurrentMediaItemIndex();
++        if (index > 0) player.removeMediaItems(0, index);
++        double start = 0;
++        if (metadata != null && metadata.containsKey("startSeconds")) {
++            try {
++                start = Double.parseDouble(metadata.get("startSeconds"));
++            } catch (NumberFormatException ignored) {}
++        }
++        if (start > 0) player.seekTo(Math.round(start * 1000));
++        owner.onTrackAdvanced(assetId, mediaId, metadata);
++        // Report the new story's duration once ExoPlayer knows it (also refreshes
++        // the lock-screen notification).
++        final Handler handler = new Handler(Looper.getMainLooper());
++        handler.postDelayed(
++            new Runnable() {
++                int tries = 0;
++
++                @Override
++                public void run() {
++                    long d = player.getDuration();
++                    if (d != C.TIME_UNSET && d > 0) {
++                        owner.notifyDurationAvailable(assetId, d / 1000.0);
++                    } else if (++tries < 40) {
++                        handler.postDelayed(this, 250);
++                    }
++                }
++            },
++            250
++        );
++    }
++
+     private String getStateString(int state) {
+         switch (state) {
+             case Player.STATE_IDLE:
+@@ -433,7 +552,9 @@ public class RemoteAudioAsset extends AudioAsset {
              return PlayerThread.call(() -> {
                  if (!players.isEmpty() && isPrepared) {
                      ExoPlayer player = players.get(playIndex);
@@ -159,7 +383,7 @@ diff --git a/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java b/androi
                          long rawPosition = player.getCurrentPosition();
                          logger.debug("Raw position: " + rawPosition);
                          return rawPosition / 1000.0;
-@@ -447,6 +498,18 @@
+@@ -447,6 +568,18 @@ public class RemoteAudioAsset extends AudioAsset {
          }
      }
  
@@ -178,7 +402,7 @@ diff --git a/android/src/main/java/ee/forgr/audio/RemoteAudioAsset.java b/androi
      @Override
      public void setCurrentTime(double time) throws Exception {
          if (players.isEmpty()) {
-@@ -827,27 +890,33 @@
+@@ -827,27 +960,33 @@ public class RemoteAudioAsset extends AudioAsset {
              @Override
              public void run() {
                  try {

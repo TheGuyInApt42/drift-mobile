@@ -1,5 +1,5 @@
 {
-	"name": "drift-mobile",
+	"name": "tellah-mobile",
 	"private": true,
 	"version": "0.0.1",
 	"type": "module",
@@ -61,6 +61,7 @@
 		"@capgo/capacitor-native-audio": "^8.4.28",
 		"@neondatabase/serverless": "^1.1.0",
 		"better-auth": "^1.6.14",
+		"button-sounds": "^1.0.2",
 		"howler": "^2.2.4"
 	}
 }

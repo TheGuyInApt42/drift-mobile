@@ -1,4 +1,4 @@
-package com.selah.audio;
+package com.tellah.app;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -21,7 +21,7 @@ import androidx.core.app.NotificationCompat;
  */
 public class ForegroundAudioService extends Service {
 
-    public static final String CHANNEL_ID = "drift_playback_channel";
+    public static final String CHANNEL_ID = "tellah_playback_channel";
     public static final int NOTIFICATION_ID = 1001;
 
     @Override
@@ -65,7 +65,7 @@ public class ForegroundAudioService extends Service {
         );
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Selah Audio")
+            .setContentTitle("Tellah")
             .setContentText("Playing a story")
             .setSmallIcon(getApplicationInfo().icon) // TODO: swap for a real small notification icon (a plain silhouette, not your full app icon)
             .setContentIntent(pendingIntent)

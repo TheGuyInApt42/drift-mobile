@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { goto, invalidateAll } from '$app/navigation';
 
@@ -41,7 +42,7 @@
 				</button>
 			{/if}
 			<button
-				onclick={() => goto('/')}
+				onclick={() => goto(resolve('/'))}
 				class="rounded-xl bg-white/10 px-4 py-2 font-medium text-slate-100 hover:bg-white/20"
 			>
 				Go Home

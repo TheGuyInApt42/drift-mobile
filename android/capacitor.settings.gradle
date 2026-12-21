@@ -12,4 +12,4 @@ include ':capacitor-splash-screen'
 project(':capacitor-splash-screen').projectDir = new File('../node_modules/.pnpm/@capacitor+splash-screen@8.0.1_@capacitor+core@8.4.0/node_modules/@capacitor/splash-screen/android')
 
 include ':capgo-capacitor-native-audio'
-project(':capgo-capacitor-native-audio').projectDir = new File('../node_modules/.pnpm/@capgo+capacitor-native-audio@8.4.28_patch_hash=af58bcdf9e4280821729ea09baa1673a18d722d_cf9b806ee69a1e6700f3f9ba830730c2/node_modules/@capgo/capacitor-native-audio/android')
+project(':capgo-capacitor-native-audio').projectDir = new File('../node_modules/.pnpm/@capgo+capacitor-native-audio@8.4.28_patch_hash=57fdda9cd7682cf0afe24d787f5e86ed63aacf0_4c08b47cbbd2c8e074dcc719bfd032d9/node_modules/@capgo/capacitor-native-audio/android')

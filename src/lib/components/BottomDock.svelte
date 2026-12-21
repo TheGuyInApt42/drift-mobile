@@ -7,9 +7,11 @@
 -->
 <script lang="ts">
 	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
+	import type { ResolvedPathname } from '$app/types';
 
 	type DockItem = {
-		href: string;
+		href: ResolvedPathname;
 		label: string;
 		/** inline SVG markup, viewBox "0 0 24 24" */
 		icon: string;
@@ -18,7 +20,7 @@
 	let { items }: { items: DockItem[] } = $props();
 
 	function isActive(href: string) {
-		return href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);
+		return href === resolve('/') ? page.url.pathname === href : page.url.pathname.startsWith(href);
 	}
 </script>
 

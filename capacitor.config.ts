@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.selah.audio',
-  appName: 'Selah Audio',
+  appId: 'com.tellah.app',
+  appName: 'Tellah',
   webDir: 'build',
   plugins: {
     SplashScreen: {

@@ -1,5 +1,5 @@
 <!--
-	Drift Mobile - Home Page Component
+	Tellah - Home Page Component
 
 	Minimal, image-led layout:
 	- Compact header (mark + icon-only ambient toggle, no text hero)
@@ -20,6 +20,10 @@
 	import { Howl } from 'howler';
 	import { progressStore } from '$lib/stores/progress.svelte';
 	import { invalidateAll } from '$app/navigation';
+	import QueueButton from '$lib/components/QueueButton.svelte';
+	import { resolve } from '$app/paths';
+	import { buttonSound } from '$lib/attachments/buttonSound';
+
 
 	// ============================================================================
 	// Type Definitions
@@ -58,6 +62,8 @@
 	// State Management (Svelte 5 Runes)
 	// ============================================================================
 	let previewHowl: Howl | null = null;
+	/** id of the story whose preview is playing — drives the Preview/Stop label */
+	let previewingId = $state<string | null>(null);
 
 	/**
 	 * Tracks if user has performed a gesture to enable audio playback
@@ -73,12 +79,38 @@
 		userGesture = true;
 		previewHowl?.stop();
 		previewHowl?.unload();
-		previewHowl = new Howl({ src: [story.preview_url], volume: 0.9, html5: true });
+		previewingId = story.id;
+		previewHowl = new Howl({
+			src: [story.preview_url],
+			volume: 0.9,
+			html5: true,
+			onend: () => (previewingId = null),
+			onloaderror: () => (previewingId = null),
+			onplayerror: () => (previewingId = null)
+		});
 		previewHowl.play();
 	}
 
 	function stopPreview() {
 		previewHowl?.stop();
+		previewingId = null;
+	}
+
+	/** Tap/click toggles Preview ↔ Stop. Never navigates (the button isn't inside the card link). */
+	function togglePreview(e: MouseEvent, story: Story) {
+		e.preventDefault();
+		e.stopPropagation();
+		if (previewingId === story.id) stopPreview();
+		else playPreview(story);
+	}
+
+	// Hover-to-preview is a desktop nicety only. On a phone a tap fires
+	// mouseenter too, which started the preview twice.
+	function hoverStart(e: PointerEvent, story: Story) {
+		if (e.pointerType === 'mouse' && userGesture) playPreview(story);
+	}
+	function hoverEnd(e: PointerEvent) {
+		if (e.pointerType === 'mouse') stopPreview();
 	}
 
 	// ============================================================================
@@ -121,7 +153,7 @@
 					<circle cx="12" cy="12" r="2.5" fill="currentColor" />
 				</svg>
 			</div>
-			<span class="text-lg font-semibold tracking-wide">Drift</span>
+			<span class="text-lg font-semibold tracking-wide">Tellah</span>
 		</div>
 	</header>
 
@@ -138,6 +170,7 @@
 				</h2>
 				<p class="mb-4 text-sm text-slate-300">Check your connection and try again.</p>
 				<button
+					{@attach buttonSound()}
 					onclick={retryLoad}
 					disabled={retrying}
 					class="rounded-xl bg-amber-300 px-4 py-2 font-medium text-slate-900 disabled:opacity-60"
@@ -189,7 +222,8 @@
 
 						<div class="mt-4 flex flex-wrap items-center gap-3">
 							<a
-								href="/stories/{featured.id}"
+								{@attach buttonSound()}
+								href={resolve('/stories/[id]', { id: featured.id }) + '?autoplay=1'}
 								class="inline-flex items-center gap-2 rounded-2xl bg-amber-300 px-5 py-3 font-medium text-slate-900 shadow-lg shadow-amber-500/20 transition hover:shadow-amber-500/30"
 							>
 								Start Listening
@@ -205,12 +239,15 @@
 							</a>
 							{#if featured.preview_url}
 								<button
-									onclick={() => playPreview(featured)}
-									onmouseenter={() => userGesture && playPreview(featured)}
-									onmouseleave={stopPreview}
+									{@attach buttonSound()}
+									type="button"
+									onclick={(e) => featured && togglePreview(e, featured)}
+									onpointerenter={(e) => featured && hoverStart(e, featured)}
+									onpointerleave={hoverEnd}
+									aria-pressed={previewingId === featured.id}
 									class="inline-flex items-center gap-2 rounded-2xl bg-slate-900/60 px-5 py-3 ring-1 ring-white/10 backdrop-blur-md transition hover:bg-slate-900/80"
 								>
-									Preview
+									{previewingId === featured.id ? 'Stop' : 'Preview'}
 								</button>
 							{/if}
 						</div>
@@ -241,7 +278,8 @@
 							<p class="mt-1 text-xs text-slate-500">{progressPct}% complete</p>
 						</div>
 						<a
-							href="/stories/{latest.storyId}"
+							{@attach buttonSound()}
+							href={resolve('/stories/[id]', { id: latest.storyId }) + '?autoplay=1'}
 							class="inline-flex items-center gap-2 rounded-xl bg-amber-300 px-4 py-2 font-medium text-slate-900 shadow transition hover:shadow-lg"
 						>Resume</a>
 					</div>
@@ -256,9 +294,12 @@
 			<h3 class="section-heading">Library</h3>
 			<div class="xs:grid-cols-2 grid gap-4 sm:gap-6 lg:grid-cols-4">
 				{#each stories as story (story.id)}
+					<!-- Wrapper owns positioning so Preview can sit on the card as a SIBLING
+					     of the link. Nested inside <a> (invalid HTML) the tap hit the link. -->
+					<div class="relative">
 					<a
-						href={'/stories/' + story.id}
-						class="group relative overflow-hidden rounded-2xl bg-slate-900/40 ring-1 ring-white/10 transition hover:ring-white/20"
+						href={resolve('/stories/[id]', { id: story.id })}
+						class="group relative block overflow-hidden rounded-2xl bg-slate-900/40 ring-1 ring-white/10 transition hover:ring-white/20"
 					>
 						<img
 							src={story.cover_url}
@@ -284,25 +325,27 @@
 								{/each}
 							</div>
 						</div>
-						{#if story.preview_url}
-							<button
-								type="button"
-								class="absolute top-3 right-3 rounded-full bg-slate-900/70 px-3 py-1.5 text-xs ring-1 ring-white/10 hover:bg-slate-900/90"
-								onclick={() => playPreview(story)}
-								onmouseenter={(e) => {
-									e.stopPropagation();
-									if (userGesture) playPreview(story);
-								}}
-								onmouseleave={(e) => {
-									e.stopPropagation();
-									stopPreview();
-								}}
-								aria-label={`Preview ${story.title}`}
-							>
-								Preview
-							</button>
-						{/if}
 					</a>
+					<div class="absolute top-3 left-3 z-10">
+						<QueueButton storyId={story.id} title={story.title} compact />
+					</div>
+					{#if story.preview_url}
+						<button
+							{@attach buttonSound()}
+							type="button"
+							class="absolute top-3 right-3 z-10 rounded-full px-3 py-1.5 text-xs ring-1 ring-white/10 transition {previewingId === story.id
+								? 'bg-amber-300 text-slate-900'
+								: 'bg-slate-900/70 hover:bg-slate-900/90'}"
+							onclick={(e) => togglePreview(e, story)}
+							onpointerenter={(e) => hoverStart(e, story)}
+							onpointerleave={hoverEnd}
+							aria-pressed={previewingId === story.id}
+							aria-label={`${previewingId === story.id ? 'Stop preview of' : 'Preview'} ${story.title}`}
+						>
+							{previewingId === story.id ? 'Stop' : 'Preview'}
+						</button>
+					{/if}
+					</div>
 				{/each}
 			</div>
 		</section>

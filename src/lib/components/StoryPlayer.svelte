@@ -1,467 +1,49 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
-	import { Howl } from 'howler';
-	import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-	import { NativeAudio } from '@capgo/capacitor-native-audio';
+	// View only — the engine is $lib/audio/player.svelte.ts, so playback keeps
+	// going when you leave this page and can move on through Up Next.
+	import { player } from '$lib/audio/player.svelte';
+	import type { PlayableStory } from '$lib/audio/types';
 
 	interface Props {
-		/** The single merged audio file for the whole story. */
-		audioUrl: string;
-		isPlaying?: boolean;
-		onPlayStateChange?: (isPlaying: boolean) => void;
-		/** Fires once, when the whole story finishes. */
-		onFinished?: () => void;
-		onTimeUpdate?: (currentTime: number) => void;
-		/** Applied once, on initial load — resume position from a previous session. */
-		seekToTime?: number | null;
-		trackTitle?: string;
-		artworkUrl?: string;
+		story: PlayableStory;
+		/** Saved position to start from if this story isn't the one loaded. */
+		resumeAt?: number | null;
 	}
 
-	let {
-		audioUrl,
-		isPlaying = $bindable(false),
-		onPlayStateChange = () => {},
-		onFinished = () => {},
-		onTimeUpdate = () => {},
-		seekToTime = null,
-		trackTitle = '',
-		artworkUrl = ''
-	}: Props = $props();
+	let { story, resumeAt = null }: Props = $props();
 
-	let currentTime = $state(0);
-	let duration = $state(0);
-	let isLoading = $state(false);
-	let currentlyLoadedUrl = '';
-
-	// ── Network problems ───────────────────────────────────────────────
-	// loadError: playback failed (offline, R2 unreachable, read timed out).
-	// stalled: we think we're playing but no progress for STALL_MS — weak
-	// connection still buffering. Both show an inline banner with Retry.
-	let loadError = $state<string | null>(null);
-	let stalled = $state(false);
-	const STALL_MS = 20_000;
-	let lastProgressAt = 0;
-
-	function markProgress() {
-		lastProgressAt = Date.now();
-		if (stalled) stalled = false;
-	}
-
-	function handleLoadError(detail?: unknown) {
-		if (detail) console.error('[StoryPlayer] Playback error:', detail);
-		isLoading = false;
-		stalled = false;
-		setPlaying(false);
-		loadError =
-			typeof navigator !== 'undefined' && navigator.onLine === false
-				? "You're offline. Reconnect and tap Retry."
-				: "Couldn't load this story. Check your connection and tap Retry.";
-	}
-
-	function retry() {
-		const resumeAt = currentTime;
-		loadError = null;
-		stalled = false;
-		currentlyLoadedUrl = ''; // force a fresh load
-		initStory(true, resumeAt);
-		currentTime = resumeAt; // keep the bar where the listener was
-	}
-
-	// ── Engine choice ─────────────────────────────────────────────────
-	// On Android/iOS the story plays through @capgo/capacitor-native-audio
-	// (ExoPlayer / AVPlayer), NOT the WebView. WebView <audio> gets frozen
-	// by Android a minute or two after the screen locks, which is what
-	// was cutting stories off. Howler stays as the web/dev-server fallback.
-	const isNative = Capacitor.isNativePlatform();
-	const ASSET_ID = 'story';
-
-	// Keeps the process alive while the screen is locked (Android only).
-	// Native side: android/.../ForegroundAudioService(Plugin).java. Its
-	// notification shares id 1001 with NativeAudio's media notification,
-	// so the media-controls notification becomes the foreground one.
-	const ForegroundAudioService = registerPlugin<{
-		start(): Promise<void>;
-		stop(): Promise<void>;
-	}>('ForegroundAudioService');
-	const isAndroid = Capacitor.getPlatform() === 'android';
-	let serviceRunning = false;
-
-	async function startService() {
-		if (!isAndroid || serviceRunning) return;
-		try {
-			await ForegroundAudioService.start();
-			serviceRunning = true;
-		} catch (e) {
-			console.error('[StoryPlayer] Could not start foreground service', e);
-		}
-	}
-
-	async function stopService() {
-		if (!isAndroid || !serviceRunning) return;
-		serviceRunning = false;
-		try {
-			await ForegroundAudioService.stop();
-		} catch {
-			// already stopped
-		}
-	}
-
-	// configure() is global to the plugin — do it once per app session.
-	let configured: Promise<void> | null = null;
-	function configureNative() {
-		configured ??= NativeAudio.configure({
-			backgroundPlayback: true, // don't auto-pause when the app is backgrounded
-			showNotification: true, // lock-screen / notification-shade controls
-			// Audio focus is handled per-play by ExoPlayer itself (patched in
-			// patches/@capgo__capacitor-native-audio@8.4.28.patch): pauses for
-			// Spotify/calls/alarms, resumes after short interruptions, pauses
-			// when headphones unplug. The plugin's own focus handling only
-			// requested focus once at startup, so leave it off.
-			focus: false
-			// NOTE: don't pass `background: true` — on Android it switches the
-			// audio mode to MODE_IN_COMMUNICATION (phone-call routing).
-		}).catch((e) => console.error('[StoryPlayer] NativeAudio.configure failed', e));
-		return configured;
-	}
-
-	let nativeLoaded = false;
-	let nativeStarted = false; // play() has been called at least once for this asset
-	let pendingSeek: number | null = null;
-	let nativeListeners: PluginListenerHandle[] = [];
-
-	// Web fallback
-	let storyHowl: Howl | null = null;
-
-	function setPlaying(playing: boolean) {
-		if (isPlaying === playing) return;
-		isPlaying = playing;
-		onPlayStateChange(playing);
-		if (!isNative) setMediaSessionPlaybackState(playing ? 'playing' : 'paused');
-	}
-
-	function finish() {
-		setPlaying(false);
-		nativeStarted = false;
-		stopService();
-		onFinished();
-	}
-
-	// ── MediaSession (web only — native gets this from the plugin) ──────
-	function hasMediaSession() {
-		return !isNative && typeof navigator !== 'undefined' && 'mediaSession' in navigator;
-	}
-
-	function updateMediaSessionMetadata() {
-		if (!hasMediaSession()) return;
-		navigator.mediaSession.metadata = new MediaMetadata({
-			title: trackTitle || 'Story',
-			artwork: artworkUrl ? [{ src: artworkUrl, sizes: '512x512', type: 'image/png' }] : []
-		});
-	}
-
-	function updatePositionState() {
-		if (!hasMediaSession() || typeof navigator.mediaSession.setPositionState !== 'function') return;
-		if (duration <= 0) return;
-		try {
-			navigator.mediaSession.setPositionState({
-				duration,
-				playbackRate: 1,
-				position: Math.min(currentTime, duration)
-			});
-		} catch {
-			// harmless
-		}
-	}
-
-	function setMediaSessionPlaybackState(state: MediaSessionPlaybackState) {
-		if (!hasMediaSession()) return;
-		navigator.mediaSession.playbackState = state;
-	}
-
-	function registerMediaSessionHandlers() {
-		if (!hasMediaSession()) return;
-		navigator.mediaSession.setActionHandler('play', () => play());
-		navigator.mediaSession.setActionHandler('pause', () => pause());
-		navigator.mediaSession.setActionHandler('seekbackward', (d) => seekTo(currentTime - (d.seekOffset ?? 10)));
-		navigator.mediaSession.setActionHandler('seekforward', (d) => seekTo(currentTime + (d.seekOffset ?? 10)));
-		navigator.mediaSession.setActionHandler('seekto', (d) => {
-			if (d.seekTime != null) seekTo(d.seekTime);
-		});
-	}
-
-	function clearMediaSessionHandlers() {
-		if (!hasMediaSession()) return;
-		const actions: MediaSessionAction[] = ['play', 'pause', 'seekbackward', 'seekforward', 'seekto'];
-		for (const action of actions) {
-			try {
-				navigator.mediaSession.setActionHandler(action, null);
-			} catch {
-				// not supported everywhere
-			}
-		}
-		navigator.mediaSession.playbackState = 'none';
-	}
-
-	// ── Native engine ─────────────────────────────────────────────────
-	async function addNativeListeners() {
-		nativeListeners.push(
-			await NativeAudio.addListener('currentTime', (e) => {
-				if (e.assetId !== ASSET_ID) return;
-				currentTime = duration > 0 ? Math.min(e.currentTime, duration) : e.currentTime;
-				markProgress();
-				onTimeUpdate(currentTime);
-			}),
-			await NativeAudio.addListener('complete', async (e) => {
-				if (e.assetId !== ASSET_ID) return;
-				// Belt-and-braces: older plugin builds fired a bogus `complete`
-				// after a seek. If audio is still going, it isn't finished.
-				const still = await NativeAudio.isPlaying({ assetId: ASSET_ID }).catch(() => ({
-					isPlaying: false
-				}));
-				if (still.isPlaying) return;
-				currentTime = duration;
-				finish();
-			}),
-			// Fires after lock-screen / notification actions (and focus loss),
-			// so the in-app button stays in sync with what's actually playing.
-			await NativeAudio.addListener('playbackState', (e) => {
-				if (e.assetId !== ASSET_ID || e.reason === 'complete') return;
-				if (e.reason?.startsWith('error')) {
-					handleLoadError(e.reason);
-					return;
-				}
-				if (e.duration && e.duration > 0) duration = e.duration;
-				if (e.currentTime != null) currentTime = e.currentTime;
-				setPlaying(e.isPlaying);
-				if (e.state === 'stopped') stopService();
-			})
-		);
-	}
-
-	async function unloadNative() {
-		if (!nativeLoaded) return;
-		nativeLoaded = false;
-		nativeStarted = false;
-		try {
-			await NativeAudio.unload({ assetId: ASSET_ID });
-		} catch {
-			// not loaded
-		}
-	}
-
-	async function initNative(shouldAutoPlay: boolean, seekPosition: number | null) {
-		await configureNative();
-		await unloadNative();
-		try {
-			await NativeAudio.preload({
-				assetId: ASSET_ID,
-				assetPath: audioUrl,
-				isUrl: true,
-				notificationMetadata: {
-					title: trackTitle || 'Story',
-					artist: 'Selah Audio',
-					artworkUrl: artworkUrl || undefined
-				}
-			});
-			nativeLoaded = true;
-			const d = await NativeAudio.getDuration({ assetId: ASSET_ID }).catch(() => ({ duration: 0 }));
-			duration = d.duration > 0 ? d.duration : 0;
-			if (seekPosition !== null && seekPosition > 0) {
-				const clamped = duration > 0 ? Math.min(seekPosition, Math.max(duration - 0.5, 0)) : seekPosition;
-				pendingSeek = clamped;
-				currentTime = clamped;
-			}
-			isLoading = false;
-			if (shouldAutoPlay || untrack(() => isPlaying)) await play();
-		} catch (e) {
-			currentlyLoadedUrl = '';
-			handleLoadError(e);
-		}
-	}
-
-	// ── Web engine (Howler) ───────────────────────────────────────────
-	function initWeb(shouldAutoPlay: boolean, seekPosition: number | null) {
-		if (storyHowl) {
-			storyHowl.stop();
-			storyHowl.unload();
-			storyHowl = null;
-		}
-		storyHowl = new Howl({
-			src: [audioUrl],
-			html5: true,
-			onload: () => {
-				duration = storyHowl?.duration() || 0;
-				isLoading = false;
-				updateMediaSessionMetadata();
-				updatePositionState();
-				if (seekPosition !== null && seekPosition > 0) {
-					const clamped = duration > 0 ? Math.min(seekPosition, Math.max(duration - 0.5, 0)) : 0;
-					storyHowl?.seek(clamped);
-					currentTime = clamped;
-				}
-				if (shouldAutoPlay || untrack(() => isPlaying)) storyHowl?.play();
-			},
-			onplay: () => {
-				setPlaying(true);
-				updateTime();
-			},
-			onpause: () => setPlaying(false),
-			onstop: () => {
-				currentTime = 0;
-				setPlaying(false);
-			},
-			onend: () => finish(),
-			onloaderror: (_id, err) => {
-				currentlyLoadedUrl = '';
-				handleLoadError(err ?? audioUrl);
-			},
-			onplayerror: (_id, err) => handleLoadError(err ?? audioUrl)
-		});
-	}
-
-	function updateTime() {
-		if (storyHowl && isPlaying) {
-			const raw = storyHowl.seek() || 0;
-			currentTime = duration > 0 ? Math.min(raw, duration) : raw;
-			markProgress();
-			onTimeUpdate(currentTime);
-			updatePositionState();
-			requestAnimationFrame(updateTime);
-		}
-	}
-
-	// ── Shared controls ───────────────────────────────────────────────
-	function initStory(shouldAutoPlay = false, seekPosition: number | null = null) {
-		if (!audioUrl || audioUrl === currentlyLoadedUrl) return;
-		isLoading = true;
-		currentlyLoadedUrl = audioUrl;
-		currentTime = 0;
-		duration = 0;
-		if (isNative) initNative(shouldAutoPlay, seekPosition);
-		else initWeb(shouldAutoPlay, seekPosition);
-	}
-
-	async function play() {
-		if (!isNative) {
-			storyHowl?.play();
-			return;
-		}
-		if (!nativeLoaded) return;
-		markProgress(); // start the stall watchdog's clock
-		// Start the foreground service BEFORE audio, while we're still in the
-		// foreground — Android 12+ refuses to start one from the background.
-		await startService();
-		try {
-			if (nativeStarted) {
-				await NativeAudio.resume({ assetId: ASSET_ID });
-			} else {
-				await NativeAudio.play({ assetId: ASSET_ID, time: pendingSeek ?? 0 });
-				pendingSeek = null;
-				nativeStarted = true;
-			}
-			setPlaying(true);
-			if (duration <= 0) {
-				const d = await NativeAudio.getDuration({ assetId: ASSET_ID }).catch(() => ({ duration: 0 }));
-				if (d.duration > 0) duration = d.duration;
-			}
-		} catch (e) {
-			handleLoadError(e);
-		}
-	}
-
-	async function pause() {
-		if (!isNative) {
-			storyHowl?.pause();
-			return;
-		}
-		try {
-			await NativeAudio.pause({ assetId: ASSET_ID });
-		} catch {
-			// not playing
-		}
-		// Service stays up while paused so the lock-screen play button keeps working.
-		setPlaying(false);
-	}
+	// Is the global player on THIS story? If not (nothing loaded, or another
+	// story is playing), we show this story's saved position and the first tap
+	// on play takes over.
+	const isCurrent = $derived(player.current?.id === story.id);
+	const isPlaying = $derived(isCurrent && player.isPlaying);
+	const isLoading = $derived(isCurrent && player.isLoading);
+	const currentTime = $derived(isCurrent ? player.currentTime : (resumeAt ?? 0));
+	const duration = $derived(
+		isCurrent && player.duration > 0 ? player.duration : story.durationSeconds
+	);
+	const loadError = $derived(isCurrent ? player.loadError : null);
+	const stalled = $derived(isCurrent && player.stalled);
 
 	function togglePlay() {
-		if (loadError) {
-			retry();
-			return;
-		}
-		if (!currentlyLoadedUrl) {
-			initStory(true);
-			return;
-		}
-		if (isLoading) return;
-		if (isPlaying) pause();
-		else play();
+		if (isCurrent) player.togglePlay();
+		else player.load(story, { autoplay: true, seekTo: resumeAt });
 	}
 
 	function seekTo(seconds: number) {
-		const clamped = duration > 0 ? Math.min(Math.max(seconds, 0), duration) : Math.max(seconds, 0);
-		currentTime = clamped;
-		if (!isNative) {
-			storyHowl?.seek(clamped);
-			updatePositionState();
-			return;
-		}
-		if (!nativeLoaded) return;
-		if (nativeStarted) {
-			NativeAudio.setCurrentTime({ assetId: ASSET_ID, time: clamped }).catch(() => {});
-		} else {
-			pendingSeek = clamped;
-		}
+		if (isCurrent) player.seekTo(seconds);
+		else player.load(story, { autoplay: true, seekTo: seconds });
 	}
 
-	// Exposed so the parent can jump to a chapter mid-playback via
-	// bind:this — e.g. `playerRef.seekTo(chapter.startSeconds)`.
-	export { seekTo };
+	function retry() {
+		player.retry();
+	}
 
 	function formatTime(seconds: number): string {
 		const mins = Math.floor(seconds / 60);
 		const secs = Math.floor(seconds % 60);
 		return `${mins}:${secs.toString().padStart(2, '0')}`;
 	}
-
-	// Reactive: only runs when audioUrl actually changes (once per story)
-	$effect(() => {
-		if (audioUrl) {
-			const wasPlaying = untrack(() => isPlaying);
-			// Defer to next microtask so the parent's onMount can set
-			// seekToTime first (resume-position logic runs there).
-			Promise.resolve().then(() => {
-				const seekPos = untrack(() => seekToTime);
-				initStory(wasPlaying, seekPos);
-			});
-		}
-	});
-
-	onMount(() => {
-		if (isNative) addNativeListeners();
-		else registerMediaSessionHandlers();
-
-		const watchdog = setInterval(() => {
-			if (isPlaying && !loadError && Date.now() - lastProgressAt > STALL_MS) stalled = true;
-		}, 5_000);
-
-		return () => {
-			clearInterval(watchdog);
-			if (isNative) {
-				for (const l of nativeListeners) l.remove();
-				nativeListeners = [];
-				NativeAudio.stop({ assetId: ASSET_ID }).catch(() => {});
-				unloadNative();
-				stopService();
-			} else {
-				clearMediaSessionHandlers();
-				if (storyHowl) {
-					storyHowl.stop();
-					storyHowl.unload();
-				}
-			}
-		};
-	});
 </script>
 
 <div class="rounded-2xl border border-white/10 bg-slate-900/40 p-6 backdrop-blur-md">

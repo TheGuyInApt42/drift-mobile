@@ -2,6 +2,11 @@
 @plugin '@tailwindcss/forms';
 @plugin '@tailwindcss/typography';
 
+@theme {
+	/* Phones from 352px wide get the two-column story grid. */
+	--breakpoint-xs: 22rem;
+}
+
 :root {
 	--safe-area-top: env(safe-area-inset-top);
 	--safe-area-bottom: env(safe-area-inset-bottom);

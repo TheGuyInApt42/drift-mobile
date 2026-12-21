@@ -116,8 +116,8 @@
 							class="h-52 w-full object-cover transition group-hover:scale-[1.02]"
 						/>
 						<div class="absolute inset-0 bg-gradient-to-t from-slate-950/80 to-transparent"></div>
-						<div class="absolute bottom-0 p-4">
-							<h4 class="leading-tight font-semibold">{story.title}</h4>
+						<div class="absolute bottom-0 p-3 sm:p-4">
+							<h4 class="text-sm leading-tight font-semibold sm:text-base">{story.title}</h4>
 							<div class="mt-1 flex items-center gap-3 text-sm text-slate-300/90">
 								<span class="inline-flex items-center gap-1">
 									<svg

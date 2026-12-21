@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { goto, replaceState } from '$app/navigation';
+	import { afterNavigate, goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 
@@ -45,7 +45,13 @@
 	let { data } = $props();
 	let story: Story = $derived(data.story);
 	let tracks: Track[] = $derived(data.tracks);
-	let chapters: Chapter[] = $derived(data.chapters ?? []);
+	// Titles are stored as "Scene 1: …"; the list already numbers them.
+	let chapters: Chapter[] = $derived(
+		(data.chapters ?? []).map((c: Chapter) => ({
+			...c,
+			title: c.title.replace(/^scene\s+\d+\s*[:.–-]\s*/i, '')
+		}))
+	);
 	let tags: string[] = $derived(data.tags);
 
 	// What the global player needs to play this story.
@@ -82,6 +88,19 @@
 	$effect(() => {
 		if (!story) goto(resolve('/'));
 	});
+
+	// Back returns to wherever you came from (Library, Listening, Home), like
+	// the phone's own back button. Opened cold, there's nothing to go back to.
+	// Story → story moves don't count: Up Next replaces the history entry.
+	let cameFromApp = false;
+	afterNavigate(({ from }) => {
+		// On a cold start `from` exists but has no route.
+		if (from?.route.id && from.route.id !== '/stories/[id]') cameFromApp = true;
+	});
+	function goBack() {
+		if (cameFromApp) history.back();
+		else goto(resolve('/'));
+	}
 
 	type Notification = {
 		id: number;
@@ -170,7 +189,7 @@
 	>
 		<header class="flex items-center px-6 py-4 sm:px-10">
 			<button
-				onclick={() => goto(resolve('/'))}
+				onclick={goBack}
 				class="inline-flex items-center gap-2 text-slate-300 transition hover:text-white"
 			>
 				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
